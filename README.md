@@ -174,6 +174,10 @@ images, Quadlet units and code come from the repositories.
 Set `BACKUP` to a directory on the backup drive that your user (not root) can write to:
 
 ```bash
+sudo install -d -o "$USER" -g "$USER" -m 700 /path/to/drive/journal.backup
+```
+
+```bash
 BACKUP=/path/to/drive/journal.backup
 ```
 
