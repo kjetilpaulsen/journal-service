@@ -130,9 +130,7 @@ printf 'Authorization: Bearer %s' "$TOKEN" | api -H @- -X DELETE http://localhos
   because the key itself does not change.
 - **Update:** `podman build -t journal-service . && systemctl --user restart journal-service`.
   Migrations run automatically on start. A restart locks all sessions.
-- **Backup:** `sqlite3 ~/.local/share/journal-service/journal.db ".backup '/path/journal-$(date +%F).db'"`
-  is safe while the service runs. A backup holds only ciphertext and the password-protected
-  key, so its safety off-site comes down to the strength of your password.
+- **Backup:** see *Backup and restore* below.
 - **Host-side commands:** `uv run journal-service paths|init|passwd|migrate` work from a
   checkout on the host too: they resolve the same XDG directories the container mounts.
 
@@ -160,6 +158,65 @@ New migration (review the generated file before committing):
 dev uv run alembic upgrade head
 dev uv run alembic revision --autogenerate --rev-id 0002 -m "describe the change"
 ```
+
+## Backup and restore
+
+Everything journal-service needs is in its data directory. `journal.db` holds the encrypted
+entries *and* the password-protected private key. Without the password, a backup shows only
+dates, times and sizes, so it is safe on any drive. The config files are optional, and the
+images, Quadlet units and code come from the repositories.
+
+| what | path |
+|---|---|
+| database | `~/.local/share/journal-service/` |
+| config (optional) | `~/.config/journal-service/`, `~/.config/journal-cli/` |
+
+Set `BACKUP` to a directory on the backup drive that your user (not root) can write to:
+
+```bash
+BACKUP=/path/to/drive/journal.backup
+```
+
+### Back up
+
+```bash
+dest="$BACKUP/$(date +%F)"                  # one directory per day
+systemctl --user stop journal-service       # a stopped database copies consistently
+rsync -a --mkpath ~/.local/share/journal-service/ "$dest/data/"
+rsync -a --mkpath ~/.config/journal-service ~/.config/journal-cli "$dest/config/"
+systemctl --user start journal-service
+```
+
+Stopping takes a second. SQLite writes its write-ahead log back into the database on
+shutdown, so `data/` holds one complete `journal.db`. Older dated copies stay until you
+delete them.
+
+### Restore (e.g. after reinstalling)
+
+1. Set up Podman, build both images and install both Quadlet units as in *Getting started*.
+   **Do not run `journal-service init`:** the backup already contains your key, and the
+   same password keeps working.
+2. Copy the backup back:
+
+   ```bash
+   src="$BACKUP/$(ls "$BACKUP" | tail -n 1)"    # the newest; or e.g. "$BACKUP/2026-11-29"
+   systemctl --user stop journal-cli journal-service    # if they are already running
+   rsync -a --delete --mkpath --chmod=D700,F600 "$src/data/" ~/.local/share/journal-service/
+   rsync -a --mkpath --chmod=D700,F600 "$src/config/journal-service/" ~/.config/journal-service/
+   rsync -a --mkpath --chmod=D700,F600 "$src/config/journal-cli/" ~/.config/journal-cli/
+   systemctl --user start journal-service journal-cli
+   ```
+
+   - `--delete` makes the data directory an exact copy of the backup. If the service has
+     already run once it will have made an empty database, and a leftover `journal.db-wal`
+     from that must not be applied to the restored one.
+   - `--chmod` puts the private permissions back, even if the backup drive could not
+     store them.
+3. Open the journal and unlock it with your usual password.
+
+Run all of this as your own user, not with sudo. The containers map your user to theirs, so
+files owned by root would be unreadable to journal-service. On a FAT or exFAT drive, which
+cannot store Unix permissions, back up with `rsync -rt` instead of `rsync -a`.
 
 ## Recovery without journal-service
 
